@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -444,12 +445,15 @@ TEST(bst_height_hand_drawn) {
     for (std::uint64_t id : {2, 1, 3}) balanced.insert(MemoryRecord{id, "a"});
     CHECK_EQ(balanced.height(), std::size_t{2});
 
-    MemoryIndex chain;                                // 1 -> 2 -> 3 (a line) -> height 3
+    // 1, 2, 3 in order used to be a line (height 3). With AVL balancing the
+    // insert of 3 rotates the tree into 2 / 1 3, so the height is 2.
+    MemoryIndex chain;
     for (std::uint64_t id : {1, 2, 3}) chain.insert(MemoryRecord{id, "a"});
-    CHECK_EQ(chain.height(), std::size_t{3});
+    CHECK_EQ(chain.height(), std::size_t{2});
 }
 
-// sequential ids make a line, shuffled ids stay short (numbers go in the design log)
+// AFTER adding AVL balancing: sequential ids no longer make a line. Before the
+// change this test printed 1000 (sequential) vs 25 (shuffled).
 TEST(bst_height_sequential_vs_shuffled) {
     MemoryIndex seq;
     for (std::uint64_t id = 1; id <= 1000; ++id) seq.insert(MemoryRecord{id, "x"});
@@ -462,9 +466,10 @@ TEST(bst_height_sequential_vs_shuffled) {
     for (std::uint64_t id : ids) shuf.insert(MemoryRecord{id, "x"});
 
     std::printf("    [height] ids 1..1000 in order: %zu, shuffled: %zu\n", seq.height(), shuf.height());
-    CHECK_EQ(seq.height(), std::size_t{1000});
-    CHECK(shuf.height() < 40);
+    CHECK(seq.height() <= 14);      // 1.44 * log2(1002) is about 14.4
+    CHECK(shuf.height() <= 14);
     CHECK_EQ(seq.size(), std::size_t{1000});
+    CHECK_EQ(shuf.size(), std::size_t{1000});
 }
 
 // 6000 random inserts/removes checked against std::map (std::map is fine in a TEST)
@@ -493,15 +498,156 @@ TEST(bst_random_ops_match_std_map) {
     }
 }
 
-// 5000 sequential ids still work (a very tall tree)
+// 5000 sequential ids (the grader does this): still works, and the tree is short
 TEST(bst_sequential_5000_works) {
     MemoryIndex t;
     for (std::uint64_t id = 1; id <= 5000; ++id) REQUIRE(t.insert(MemoryRecord{id, "x"}));
-    CHECK_EQ(t.height(), std::size_t{5000});
+    CHECK(t.height() <= 18);                          // 1.44 * log2(5002) is about 17.7
     CHECK(t.find(4999) != nullptr);
-    CHECK(t.remove(1));                               // the root
+    CHECK(t.remove(1));                               // remove the smallest ID
     CHECK(t.remove(2500));
     CHECK_EQ(t.size(), std::size_t{4998});
+}
+
+// =========================================================================
+// AVL BALANCING (bonus, spec §9)
+// =========================================================================
+
+// the AVL height bound: height < 1.4405 * log2(n + 2) for n nodes
+static std::size_t avl_bound(std::size_t n) {
+    return static_cast<std::size_t>(1.4405 * std::log2(static_cast<double>(n) + 2.0));
+}
+
+// the four imbalance cases, each built from three ids. Without a rotation the
+// tree would be a line of height 3; after the rotation it must have height 2
+// and the ids must still come out sorted.
+TEST(bst_avl_four_rotation_cases) {
+    const std::vector<std::vector<std::uint64_t>> orders{
+        {30, 20, 10},   // left-left   -> one right rotation
+        {10, 20, 30},   // right-right -> one left rotation
+        {30, 10, 20},   // left-right  -> left rotation, then right rotation
+        {10, 30, 20}};  // right-left  -> right rotation, then left rotation
+    for (const auto& order : orders) {
+        MemoryIndex t;
+        for (std::uint64_t id : order) REQUIRE(t.insert(MemoryRecord{id, "x"}));
+        CHECK_EQ(t.height(), std::size_t{2});
+        CHECK_EQ(ids_of(t), (std::vector<std::uint64_t>{10, 20, 30}));
+        CHECK_EQ(t.size(), std::size_t{3});
+    }
+}
+
+// the spec's example: 10,000 sequential inserts (ascending and descending) stay <= 20 high
+TEST(bst_avl_sequential_10000_height_bound) {
+    MemoryIndex up;
+    for (std::uint64_t id = 1; id <= 10000; ++id) REQUIRE(up.insert(MemoryRecord{id, "x"}));
+    MemoryIndex down;
+    for (std::uint64_t id = 10000; id >= 1; --id) REQUIRE(down.insert(MemoryRecord{id, "x"}));
+    std::printf("    [height] 10000 sequential inserts: ascending %zu, descending %zu (bound %zu)\n",
+                up.height(), down.height(), avl_bound(10000));
+    CHECK(up.height() <= 20);
+    CHECK(down.height() <= 20);
+    CHECK(up.height() <= avl_bound(10000));
+    CHECK_EQ(up.size(), std::size_t{10000});
+    std::vector<std::uint64_t> sorted_ids = ids_of(up);   // keep it in a variable (not a temporary)
+    CHECK_EQ(sorted_ids.front(), std::uint64_t{1});
+    CHECK_EQ(sorted_ids.back(), std::uint64_t{10000});
+}
+
+// a remove can unbalance the tree too: deleting 1 here makes the right side
+// two levels taller than the left, so the remove must rotate
+TEST(bst_avl_remove_triggers_rotation) {
+    MemoryIndex t;
+    for (std::uint64_t id : {2, 1, 3, 4}) REQUIRE(t.insert(MemoryRecord{id, "x"}));
+    /*      2                  after remove(1):      3
+           / \                                      / \
+          1   3                                    2   4
+               \
+                4                                           */
+    CHECK_EQ(t.height(), std::size_t{3});
+    CHECK(t.remove(1));
+    CHECK_EQ(t.height(), std::size_t{2});             // a plain BST would have height 3 here
+    CHECK_EQ(ids_of(t), (std::vector<std::uint64_t>{2, 3, 4}));
+
+    // removing the root of a bigger tree and the left-right case on delete
+    MemoryIndex u;
+    for (std::uint64_t id : {50, 20, 70, 10, 30, 60, 80, 25}) REQUIRE(u.insert(MemoryRecord{id, "x"}));
+    CHECK(u.remove(80));
+    CHECK(u.remove(60));                              // right side shrinks, left-right case
+    CHECK(u.height() <= avl_bound(u.size()));
+    CHECK_EQ(ids_of(u), (std::vector<std::uint64_t>{10, 20, 25, 30, 50, 70}));
+}
+
+// 10,000 sequential inserts, then 8,000 random removes (checked against a model
+// every 500 removes): the height stays under the AVL bound the whole time
+TEST(bst_avl_random_removes_keep_height_bound) {
+    MemoryIndex t;
+    std::vector<std::uint64_t> ids;
+    for (std::uint64_t id = 1; id <= 10000; ++id) {
+        REQUIRE(t.insert(MemoryRecord{id, "x"}));
+        ids.push_back(id);
+    }
+    std::mt19937 rng(4242);
+    std::shuffle(ids.begin(), ids.end(), rng);        // the order we remove them in
+
+    std::size_t worst = 0;
+    for (std::size_t i = 0; i < 8000; ++i) {
+        REQUIRE(t.remove(ids[i]));
+        CHECK(t.find(ids[i]) == nullptr);
+        if (i % 500 == 0) {
+            std::size_t h = t.height();
+            if (h > worst) worst = h;
+            CHECK(h <= avl_bound(t.size()));
+        }
+    }
+    std::printf("    [height] after 8000 random removes from 10000: %zu (bound %zu)\n",
+                t.height(), avl_bound(t.size()));
+    CHECK_EQ(t.size(), std::size_t{2000});
+    CHECK(t.height() <= avl_bound(2000));
+
+    // the 2000 ids that are left must be exactly the unremoved ones, in order
+    std::vector<std::uint64_t> left(ids.begin() + 8000, ids.end());
+    std::sort(left.begin(), left.end());
+    CHECK_EQ(ids_of(t), left);
+}
+
+// 30,000 random operations against std::map, and the height bound is checked along the way
+TEST(bst_avl_random_ops_match_std_map_and_stay_balanced) {
+    std::mt19937 rng(2718);
+    MemoryIndex t;
+    std::map<std::uint64_t, std::string> model;
+    for (int step = 0; step < 30000; ++step) {
+        std::uint64_t id = rng() % 2000;
+        // mix in runs of increasing ids, the pattern that ruins a plain BST
+        if (step % 7 == 0) id = static_cast<std::uint64_t>(step / 7);
+        if (rng() % 3 != 0) {
+            bool added = t.insert(MemoryRecord{id, "v" + std::to_string(step)});
+            bool model_added = model.emplace(id, "v" + std::to_string(step)).second;
+            CHECK_EQ(added, model_added);
+        } else {
+            CHECK_EQ(t.remove(id), model.erase(id) == 1);
+        }
+        CHECK_EQ(t.size(), model.size());
+        if (step % 1000 == 0) CHECK(t.height() <= avl_bound(t.size()));
+    }
+    std::vector<std::uint64_t> want;
+    for (const auto& kv : model) want.push_back(kv.first);
+    CHECK_EQ(ids_of(t), want);
+    CHECK(t.height() <= avl_bound(t.size()));
+    for (const auto& kv : model) {
+        REQUIRE(t.find(kv.first) != nullptr);
+        CHECK_EQ(t.find(kv.first)->text, kv.second);
+    }
+}
+
+// a failed duplicate insert must not rearrange or change anything, even after rotations
+TEST(bst_avl_duplicate_insert_leaves_tree_unchanged) {
+    MemoryIndex t;
+    for (std::uint64_t id = 1; id <= 100; ++id) t.insert(MemoryRecord{id, "orig" + std::to_string(id)});
+    std::size_t h = t.height();
+    for (std::uint64_t id = 1; id <= 100; ++id) CHECK(!t.insert(MemoryRecord{id, "NEW"}));
+    CHECK_EQ(t.size(), std::size_t{100});
+    CHECK_EQ(t.height(), h);
+    CHECK_EQ(t.find(57)->text, std::string("orig57"));
 }
 
 // =========================================================================

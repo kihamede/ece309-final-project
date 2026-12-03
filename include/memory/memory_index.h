@@ -79,6 +79,7 @@ private:
         MemoryRecord rec;
         Node*        left = nullptr;
         Node*        right = nullptr;
+        int          height = 1;        // AVL: nodes on the longest path down to a leaf (a leaf is 1)
     };
 
     Node*       root_ = nullptr;
@@ -86,8 +87,19 @@ private:
 
     // helpers (defined in memory_index.cpp)
     static void        destroy(Node* n);                  // post-order delete
-    static std::size_t height_of(const Node* n);
+    static std::size_t height_of(const Node* n);          // recomputes the TRUE height by walking the tree
     static void        in_order(const Node* n,
                                 const std::function<void(const MemoryRecord&)>& fn);
-    static Node*       remove_node(Node* n, std::uint64_t id, bool* removed);
+
+    // ---- AVL helpers ----
+    static int   node_height(const Node* n);              // stored height, 0 for nullptr
+    static void  update_height(Node* n);                  // height = 1 + max(children)
+    static int   balance_factor(const Node* n);           // height(left) - height(right)
+    static Node* rotate_right(Node* y);                   // returns the new subtree root
+    static Node* rotate_left(Node* x);                    // returns the new subtree root
+    static Node* rebalance(Node* n);                      // fixes n if it is out of balance
+
+    // insert / remove that return the new root of the subtree they were given
+    static Node* insert_node(Node* n, MemoryRecord& rec, bool* inserted);
+    static Node* remove_node(Node* n, std::uint64_t id, bool* removed);
 };
